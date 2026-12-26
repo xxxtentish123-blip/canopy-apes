@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Canopy Apes VR</title>
+<style>
+body{margin:0;overflow:hidden;background:#101820;font-family:sans-serif}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;background:#101820;z-index:5;text-align:center;padding:16px}
+#start button{font-size:32px;padding:18px 44px;border:0;border-radius:12px;background:#3ddc84;color:#000}
+</style>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
+</head>
+<body>
+<div id="start"><h1>Canopy Apes VR</h1><p>Push your hands against the ground and walls to move.<br>Touch a sign with your hand to choose.</p><button id="go">ENTER VR</button><p id="msg"></p></div>
+<script type="module">
+import * as THREE from 'three';
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 30, 120);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x446644, 2.2));
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.05, 300);
+const rig = new THREE.Group(); rig.add(camera); scene.add(rig);
+
+const mat = c => new THREE.MeshLambertMaterial({color:c});
+
+// ---------- world ----------
+const solids = [];
+function box(x,y,z,w,h,d,color){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat(color));
+  m.position.set(x,y,z); scene.add(m);
+  solids.push(new THREE.Box3(new THREE.Vector3(x-w/2,y-h/2,z-d/2), new THREE.Vector3(x+w/2,y+h/2,z+d/2)));
+}
+box(0,-0.5,0,140,1,140,0x4a8f3a);
+box(0,2,-11,22,4,0.5,0x6d4c41); box(0,2,11,22,4,0.5,0x6d4c41);
+box(-11,2,0,0.5,4,22,0x6d4c41); box(11,2,0,0.5,4,22,0x6d4c41);
+for(let i=0;i<50;i++){
+  const x=(Math.random()-0.5)*110, z=(Math.random()-0.5)*110;
+  if(Math.abs(x)<22 && Math.abs(z)<24) continue;
+  const h=3+Math.random()*5;
+  box(x,h/2,z,1.2,h,1.2,0x5d4037);
+  box(x,h+1,z,4,2,4,0x2e7d32);
+}
+
+// ---------- hands ----------
+const hands = [];
+for(let i=0;i<2;i++){
+  const grip = renderer.xr.getControllerGrip(i);
+  rig.add(grip);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.07,16,16), mat(0x444444));
+  grip.add(mesh);
+  hands.push({grip, mesh, cur:new THREE.Vector3(), anchor:null, normal:new THREE.Vector3(), latch:false});
+}
+
+// push a sphere out of every solid it overlaps; returns true if it hit
+function collide(p, r){
+  let hit=false;
+  const c = new THREE.Vector3(), d = new THREE.Vector3();
+  for(const s of solids){
+    s.clampPoint(p,c); d.subVectors(p,c);
+    const len=d.length();
+    if(len>=r) continue;
+    if(len<1e-5) p.y = s.max.y + r;
+    else p.addScaledVector(d,(r-len)/len);
+    hit=true;
+  }
+  return hit;
+}
+
+// ---------- gorilla locomotion ----------
+const vel = new THREE.Vector3(), pushVel = new THREE.Vector3();
+let wasHolding = false;
+function teleport(x,z){
+  camera.updateWorldMatrix(true,false);
+  const head = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+  rig.position.x += x-head.x; rig.position.z += z-head.z; rig.position.y = 0;
+  vel.set(0,0,0); pushVel.set(0,0,0); wasHolding=false;
+  for(const h of hands) h.anchor=null;
+}
+function move(dt){
+  rig.updateMatrixWorld(true);
+  const shift = new THREE.Vector3(); let holding=0;
+  for(const h of hands){
+    h.mesh.getWorldPosition(h.cur);
+    if(!h.grip.visible){ h.anchor=null; continue; }
+    // let go as soon as the hand lifts away from the surface
+    if(h.anchor && (h.cur.clone().sub(h.anchor).dot(h.normal)>0.004 || h.cur.distanceTo(h.anchor)>1)) h.anchor=null;
+    if(!h.anchor){
+      const p = h.cur.clone();
+      if(collide(p,0.07)){ h.anchor=p; h.normal.subVectors(p,h.cur).normalize(); }
+    }
+    if(h.anchor){ shift.add(h.anchor.clone().sub(h.cur)); holding++; }
+  }
+  if(holding){
+    shift.divideScalar(holding);
+    rig.position.add(shift);
+    pushVel.lerp(shift.clone().divideScalar(dt), 0.5);
+    vel.set(0,0,0);
+    wasHolding=true;
+  } else {
+    if(wasHolding){ vel.copy(pushVel).multiplyScalar(1.25).clampLength(0,8); wasHolding=false; pushVel.set(0,0,0); }
+    vel.y -= 9.8*dt;
+    rig.position.addScaledVector(vel,dt);
+  }
+  // body: a sphere under your head that never goes below your play-space floor
+  rig.updateMatrixWorld(true);
+  const head = camera.getWorldPosition(new THREE.Vector3());
+  const body = new THREE.Vector3(head.x, rig.position.y+0.3, head.z);
+  const before = body.clone();
+  if(collide(body,0.3)){
+    const fix = body.sub(before);
+    rig.position.add(fix);
+    if(fix.y>0 && vel.y<0){ vel.y=0; const f=Math.max(0,1-6*dt); vel.x*=f; vel.z*=f; }
+  }
+  if(rig.position.y<-10) teleport(0,6);
+  rig.updateMatrixWorld(true);
+  for(const h of hands) h.mesh.getWorldPosition(h.cur);
+}
+
+// ---------- gorillas (no legs) ----------
+const COLORS = [0xe57373,0x64b5f6,0x81c784,0xffd54f,0xba68c8,0xff8a65,0x4db6ac,0xa1887f];
+function makeGorilla(color){
+  const g = new THREE.Group(), fur = mat(color);
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.3,16,16), fur); body.scale.set(1,1.2,0.8);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.2,16,16), fur); head.position.set(0,0.45,0.05);
+  g.add(body,head);
+  const eyes=[], arms=[];
+  for(const s of [-1,1]){
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.05,10,10), new THREE.MeshBasicMaterial({color:0xffffff}));
+    eye.position.set(0.08*s,0.5,0.22);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.025,8,8), new THREE.MeshBasicMaterial({color:0x000000}));
+    pupil.position.z=0.04; eye.add(pupil); g.add(eye); eyes.push(eye);
+    const arm = new THREE.Group(); arm.position.set(0.36*s,0.15,0);
+    const limb = new THREE.Mesh(new THREE.CylinderGeometry(0.07,0.09,0.75,10), fur); limb.position.y=-0.35;
+    arm.add(limb); g.add(arm); arms.push(arm);
+  }
+  g.userData = {fur,eyes,arms};
+  return g;
+}
+const npcs = [];
+for(let i=0;i<8;i++){
+  const g = makeGorilla(COLORS[i]);
+  g.position.set((Math.random()-0.5)*16, 0.75, (Math.random()-0.5)*16);
+  scene.add(g);
+  npcs.push({g, color:COLORS[i], target:g.position.clone(), timer:0, monster:false, shifted:false, caught:false});
+}
+
+// ---------- state ----------
+let mode='lobby', credits=90000000000;
+let chance=0, playerIsMonster=false, monster=null, clockLeft=0, shiftIn=0, message='', messageTime=0;
+
+function resetNPCs(){
+  for(const n of npcs){
+    n.monster=n.shifted=n.caught=false; n.g.visible=true; n.g.scale.setScalar(1);
+    n.g.userData.fur.color.setHex(n.color); n.timer=0;
+    n.g.position.set((Math.random()-0.5)*16, 0.75, (Math.random()-0.5)*16);
+  }
+}
+function goLobby(msg){
+  mode='lobby'; resetNPCs(); teleport(0,6);
+  for(const h of hands) h.mesh.material.color.setHex(furColor);
+  if(msg){ message=msg; messageTime=5; }
+}
+function startRound(wantMonster){
+  mode='monster'; resetNPCs(); teleport(0,0);
+  chance = wantMonster ? 100 : 100/(npcs.length+1);
+  playerIsMonster = Math.random()*100 < chance;
+  monster = null;
+  if(!playerIsMonster){ monster = npcs[Math.floor(Math.random()*npcs.length)]; monster.monster=true; }
+  for(const h of hands) h.mesh.material.color.setHex(playerIsMonster ? 0xff1744 : furColor);
+  shiftIn = 8+Math.random()*10;
+  clockLeft = 90;
+}
+
+function updateNPCs(dt,t){
+  const head = camera.getWorldPosition(new THREE.Vector3());
+  for(const n of npcs){
+    if(n.caught) continue;
+    n.timer -= dt;
+    if(n.timer<=0){
+      const lim = mode==='roam' ? 40 : 9.5;
+      n.target.set((Math.random()-0.5)*2*lim, n.g.position.y, (Math.random()-0.5)*2*lim);
+      n.timer = 2+Math.random()*3;
+    }
+    const dir = n.target.clone().sub(n.g.position); dir.y=0;
+    let speed=1.6;
+    const toMe = head.clone().sub(n.g.position); toMe.y=0;
+    if(mode==='monster' && n.shifted){ dir.copy(toMe); speed=2.4; }
+    if(mode==='monster' && playerIsMonster && toMe.length()<5){ dir.copy(toMe).negate(); speed=2; }
+    if(dir.length()>0.3){
+      n.g.position.addScaledVector(dir.normalize(), speed*dt);
+      n.g.rotation.y = Math.atan2(dir.x,dir.z);
+    }
+    if(mode!=='roam'){
+      n.g.position.x = THREE.MathUtils.clamp(n.g.position.x,-10,10);
+      n.g.position.z = THREE.MathUtils.clamp(n.g.position.z,-10,10);
+    }
+    n.g.position.y = 0.75*n.g.scale.y;
+    const sw = Math.sin(t*6+n.g.id)*0.6;
+    n.g.userData.arms[0].rotation.x=sw; n.g.userData.arms[1].rotation.x=-sw;
+    n.g.updateMatrixWorld(true);
+    for(const e of n.g.userData.eyes) e.lookAt(head);
+  }
+}
+
+// ---------- HUD at the top of your view ----------
+function canvasPlane(cw,ch,w,h){
+  const c=document.createElement('canvas'); c.width=cw; c.height=ch;
+  const tex=new THREE.CanvasTexture(c); tex.colorSpace=THREE.SRGBColorSpace;
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(w,h), new THREE.MeshBasicMaterial({map:tex,transparent:true,side:THREE.DoubleSide}));
+  return {ctx:c.getContext('2d'), tex, mesh};
+}
+const hud = canvasPlane(1024,256,0.6,0.15);
+hud.mesh.material.depthTest=false; hud.mesh.renderOrder=999;
+hud.mesh.position.set(0,0.24,-0.8); camera.add(hud.mesh);
+let lastHud='';
+function drawHUD(a,b,bar){
+  const key=a+b+bar; if(key===lastHud) return; lastHud=key;
+  const x=hud.ctx;
+  x.clearRect(0,0,1024,256);
+  x.fillStyle='rgba(0,0,0,0.6)'; x.fillRect(0,0,1024,256);
+  x.fillStyle='#fff'; x.textAlign='center';
+  x.font='bold 46px sans-serif'; x.fillText(a,512,85);
+  x.font='38px sans-serif'; x.fillText(b,512,155);
+  if(bar!==undefined){ x.fillStyle='#333'; x.fillRect(112,190,800,34); x.fillStyle='#ff5252'; x.fillRect(112,190,800*bar,34); }
+  hud.tex.needsUpdate=true;
+}
+function updateRound(dt){
+  clockLeft-=dt; shiftIn-=dt;
+  const head = camera.getWorldPosition(new THREE.Vector3());
+  if(monster && !monster.shifted && shiftIn<=0){
+    monster.shifted=true; monster.g.scale.setScalar(1.8); monster.g.userData.fur.color.setHex(0x151515);
+  }
+  const near = n => Math.hypot(head.x-n.g.position.x, head.z-n.g.position.z);
+  if(playerIsMonster){
+    for(const n of npcs){
+      if(!n.caught && hands.some(h=>h.cur.distanceTo(n.g.position)<0.55)){ n.caught=true; n.g.visible=false; }
+    }
+    const left = npcs.filter(n=>!n.caught).length;
+    if(!left) return goLobby('You caught every ape. You win!');
+    if(clockLeft<=0) return goLobby('Time up. The apes escaped!');
+  } else {
+    if(monster.shifted && near(monster)<0.9) return goLobby('The monster got you!');
+    if(clockLeft<=0) return goLobby('You survived. You win!');
+  }
+  const role = playerIsMonster ? 'YOU ARE THE MONSTER - touch the apes' : (monster.shifted ? 'RUN! The monster changed' : 'One ape is secretly the monster');
+  drawHUD('Monster chance: '+chance.toFixed(0)+'%   Time: '+Math.ceil(clockLeft), role, chance/100);
+}
+
+// ---------- signs ----------
+const signs=[];
+function makeSign(a,b,x,y,z,ry,color,action){
+  const p=canvasPlane(512,256,1.8,0.9), c=p.ctx;
+  c.fillStyle=color; c.fillRect(0,0,512,256);
+  c.fillStyle='#fff'; c.textAlign='center'; c.font='bold 52px sans-serif';
+  c.fillText(a,256,110); c.fillText(b,256,180);
+  p.mesh.position.set(x,y,z); p.mesh.rotation.y=ry; scene.add(p.mesh);
+  signs.push({mesh:p.mesh, action, wait:0});
+}
+makeSign('Beat a','Monster',-4,1.1,-10.6,0,'#b71c1c',()=>startRound(false));
+makeSign('Be the','Monster',0,1.1,-10.6,0,'#4a148c',()=>startRound(true));
+makeSign('Roam','Freely',4,1.1,-10.6,0,'#1b5e20',()=>{ mode='roam'; teleport(0,15); });
+makeSign('Cosmetic','Shop',10.6,1.1,4,-Math.PI/2,'#e65100',()=>{ shop.mesh.visible=true; drawShop(); });
+makeSign('Back to','Lobby',0,1.1,18,Math.PI,'#0d47a1',()=>goLobby());
+
+// ---------- free test shop ----------
+const ITEMS=[['Top Hat','#222222'],['Gold Crown','#ffd700'],['Party Cone','#ff4081'],['Halo','#fff59d'],['Red Fur','#e53935'],['Ice Fur','#81d4fa']];
+const shop=canvasPlane(1024,768,1.6,1.2);
+shop.mesh.position.set(10.5,1.2,0); shop.mesh.rotation.y=-Math.PI/2; shop.mesh.visible=false; scene.add(shop.mesh);
+let hat=null, fur=null, furColor=0x444444;
+// a display ape that shows what you have on
+const model=makeGorilla(0x8d6e63); model.position.set(9.6,0.75,-2); model.rotation.y=-Math.PI/2; scene.add(model);
+let hatMesh=null;
+function drawShop(){
+  const c=shop.ctx;
+  c.fillStyle='#212121'; c.fillRect(0,0,1024,768);
+  c.fillStyle='#fff'; c.textAlign='center'; c.font='bold 52px sans-serif';
+  c.fillText('TEST SHOP - everything is free',512,70);
+  c.font='34px sans-serif'; c.fillText('Credits: '+credits.toLocaleString('en-US')+'  (nothing is charged)',512,125);
+  ITEMS.forEach(([name,col],i)=>{
+    const x=60+(i%3)*320, y=180+Math.floor(i/3)*280, on=(hat===i||fur===i);
+    c.fillStyle=col; c.fillRect(x,y,280,220);
+    c.fillStyle=i===0?'#fff':'#000'; c.font='bold 34px sans-serif'; c.fillText(name,x+140,y+95);
+    c.font='30px sans-serif'; c.fillText(on?'WEARING':'Touch to wear',x+140,y+160);
+  });
+  shop.tex.needsUpdate=true;
+}
+function wear(i){
+  if(i<4) hat = hat===i?null:i; else fur = fur===i?null:i;
+  if(hatMesh){ model.remove(hatMesh); hatMesh=null; }
+  if(hat!==null){
+    const geo=[new THREE.CylinderGeometry(0.13,0.13,0.22,16), new THREE.CylinderGeometry(0.16,0.13,0.12,6,1,true), new THREE.ConeGeometry(0.12,0.3,16), new THREE.TorusGeometry(0.16,0.025,8,24)][hat];
+    const m=mat(ITEMS[hat][1]); m.side=THREE.DoubleSide;
+    hatMesh=new THREE.Mesh(geo,m); hatMesh.position.set(0,hat===3?0.78:0.72,0.05);
+    if(hat===3) hatMesh.rotation.x=Math.PI/2;
+    model.add(hatMesh);
+  }
+  furColor = fur===null?0x444444:new THREE.Color(ITEMS[fur][1]).getHex();
+  model.userData.fur.color.set(fur===null?'#8d6e63':ITEMS[fur][1]);
+  for(const h of hands) h.mesh.material.color.setHex(furColor);
+  drawShop();
+}
+
+function touches(dt){
+  for(const s of signs){
+    s.wait-=dt;
+    if(s.wait>0) continue;
+    for(const h of hands){
+      const l=s.mesh.worldToLocal(h.cur.clone());
+      if(Math.abs(l.x)<0.9 && Math.abs(l.y)<0.45 && Math.abs(l.z)<0.2){
+        signs.forEach(o=>o.wait=2); s.action(); return;
+      }
+    }
+  }
+  if(!shop.mesh.visible) return;
+  for(const h of hands){
+    const l=shop.mesh.worldToLocal(h.cur.clone());
+    if(Math.abs(l.x)<0.8 && Math.abs(l.y)<0.6 && Math.abs(l.z)<0.15){
+      const px=(l.x+0.8)/1.6*1024, py=(0.6-l.y)/1.2*768;
+      const col=Math.floor((px-60)/320), row=Math.floor((py-180)/280);
+      if(!h.latch && col>=0&&col<3&&row>=0&&row<2){ h.latch=true; wear(row*3+col); }
+    } else h.latch=false;
+  }
+}
+
+// ---------- loop ----------
+const clock=new THREE.Clock(); let time=0;
+function step(dt){
+  time+=dt; messageTime-=dt;
+  move(dt); updateNPCs(dt,time); touches(dt);
+  if(mode==='monster') updateRound(dt);
+  else if(messageTime>0) drawHUD(message,'Back in the lobby');
+  else if(mode==='roam') drawHUD('Roaming freely','Touch Back to Lobby to return');
+  else drawHUD('Lobby - touch a sign','Credits: '+credits.toLocaleString('en-US'));
+}
+teleport(0,6);
+renderer.setAnimationLoop(()=>{
+  const dt=Math.max(0.001,Math.min(clock.getDelta(),0.05));
+  if(renderer.xr.isPresenting) step(dt);
+  renderer.render(scene,camera);
+});
+
+const msg=document.getElementById('msg'), start=document.getElementById('start');
+document.getElementById('go').onclick = async ()=>{
+  try{
+    if(!navigator.xr || !(await navigator.xr.isSessionSupported('immersive-vr'))){
+      msg.textContent='VR is not available here. Open this page in your headset browser using an https link.'; return;
+    }
+    const session = await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['local-floor']});
+    await renderer.xr.setSession(session);
+    start.style.display='none';
+    session.addEventListener('end',()=>start.style.display='flex');
+  }catch(e){ msg.textContent='Could not start VR: '+e.message; }
+};
+window.game={step,hands,rig,camera,npcs,signs,shop,startRound,wear,get mode(){return mode},get monsterMode(){return playerIsMonster}};
+</script>
+</body>
+</html>
