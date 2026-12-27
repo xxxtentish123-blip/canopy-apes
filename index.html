@@ -17,9 +17,9 @@
 <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js"}}</script>
 </head>
 <body>
-<div id="start"><div class="boot-card"><div class="eyebrow">Canopy Apes // immersive world</div><div class="brand">CANOPY <span>APES</span></div><p class="tagline">Find your grip. Find your crew. Explore the canopy.</p><div class="boot-track"></div><pre id="log">CANOPY-DOS v5.0
+<div id="start"><div class="boot-card"><div class="eyebrow">Canopy Apes // immersive world</div><div class="brand">CANOPY <span>APES</span></div><p class="tagline">Find your grip. Find your crew. Explore the canopy.</p><div class="boot-track"></div><pre id="log">CANOPY-DOS v5.1
 C:\APES> boot.exe
-Preparing the forest...</pre><button id="go">Enter the world&nbsp; →</button><div class="boot-foot">WEBXR EXPERIENCE &nbsp; • &nbsp; VERSION 5.0</div></div></div>
+Preparing the forest...</pre><button id="go">Enter the world&nbsp; →</button><div class="boot-foot">WEBXR EXPERIENCE &nbsp; • &nbsp; VERSION 5.1</div></div></div>
 <script type="module">
 import * as THREE from 'three';
 // Locomotion adapted for this Three.js/WebXR project from the MIT-licensed
@@ -35,7 +35,7 @@ const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.05, 400
 // rig = your body in the world. space = your real room, shifted so you are monkey height.
 const rig = new THREE.Group(), space = new THREE.Group();
 rig.add(space); space.add(camera); scene.add(rig);
-const HEAD = 0.75, ARM = 1.3, HAND_R = 0.05, HEAD_R = 0.15;
+const HEAD = 1.45, ARM = 1.45, HAND_R = 0.055, HEAD_R = 0.17;
 const V = (x=0,y=0,z=0) => new THREE.Vector3(x,y,z);
 const rand = (a,b) => a+Math.random()*(b-a);
 const mat = (c,extra) => new THREE.MeshLambertMaterial({color:c,...extra});
@@ -279,8 +279,8 @@ function makeHand(fur,pad,claws){
   blob(g,fur,0.012,0,0,0.042,0.078,0.066);
   blob(g,pad,-0.02,-0.008,0,0.022,0.06,0.052);
   const fingers=[];
-  // Three independently articulated fingers; curl is driven by controller inputs.
-  for(const z of [-0.034,0,0.034]){
+  // Two independently articulated fingers plus one thumb, matching the Roblox-style ape hand.
+  for(const z of [-0.034,0.034]){
     const finger=new THREE.Group(); finger.position.set(0,-0.045,z); g.add(finger);
     const a=V(0,0,0), b=V(-0.006,-0.065,0.002), c=V(-0.036,-0.105,0.004);
     stretch(limb(finger,fur),a,b,r); const tip=new THREE.Group(); tip.position.copy(b); finger.add(tip);
@@ -494,7 +494,7 @@ function setArea(name){
   sky.visible=a.sky; sky.position.x=a.ox;
   scene.background=new THREE.Color(a.fog[0]); scene.fog.color.setHex(a.fog[0]); scene.fog.near=a.fog[1]; scene.fog.far=a.fog[2];
   hemi.intensity=a.light;
-  if(mirror){ mirror.visible=name==='hub'||name==='lobby'; mirror.position.set(a.ox+(name==='hub'?-9.3:-7.2),0,name==='hub'?0:1); }
+  if(mirror){ mirror.visible=true; mirror.position.set(a.ox+(name==='hub'?-9.3:name==='lobby'?-7.2:-13.2),0,name==='hub'?0:1); }
 }
 // every map is built in its own group so only the one you are in gets drawn
 function buildArea(name,builder){
@@ -672,13 +672,13 @@ function move(dt){
 
     // Release a planted hand only when it has clearly moved away from its
     // contact point, matching Gorilla locomotion's un-stick behaviour.
-    if(h.anchor && (h.cur.distanceTo(h.anchor)>1.0 || h.cur.clone().sub(h.anchor).dot(h.normal)>0.01)){
+    if(h.anchor && (h.cur.distanceTo(h.anchor)>0.42 || h.cur.clone().sub(h.anchor).dot(h.normal)>0.035)){
       h.anchor=null;
     }
 
     if(!h.anchor){
       const hit=contact(before,h.cur);
-      if(hit){
+      if(hit && hit.normal.y>0.38){
         h.anchor=hit.point.clone();
         h.normal.copy(hit.normal);
         const speed=h.cur.distanceTo(h.last)/Math.max(dt,0.001);
@@ -707,7 +707,7 @@ function move(dt){
     wasHolding=true;
   } else {
     if(wasHolding){
-      vel.copy(pushVel).multiplyScalar(1.35).clampLength(0,8.5);
+      vel.copy(pushVel).multiplyScalar(0.92).clampLength(0,5.2);
       wasHolding=false;
       pushVel.set(0,0,0);
       if(vel.y>2.5) sfx.jump();
@@ -715,8 +715,8 @@ function move(dt){
     vel.y-=9.8*dt;
     rig.position.addScaledVector(vel,dt);
     // Light air drag keeps momentum readable without killing a push-off.
-    vel.x*=Math.exp(-0.12*dt);
-    vel.z*=Math.exp(-0.12*dt);
+    vel.x*=Math.exp(-1.35*dt);
+    vel.z*=Math.exp(-1.35*dt);
   }
 
   // Head sphere collision prevents the headset/body from passing through
@@ -725,13 +725,27 @@ function move(dt){
   const head=headPos(), corrected=head.clone();
   if(collide(corrected,HEAD_R)) rig.position.add(corrected.sub(head));
 
+  // Keep the player's head/body inside each play area even if a hand push
+  // tries to carry the rig through a wall or beyond the map edge.
+  rig.updateMatrixWorld(true);
+  const a=AREAS[area];
+  const halfW=(area==='hub'?112:area==='lobby'?18:34)/2;
+  const halfD=(area==='hub'?112:area==='lobby'?16:34)/2;
+  const bounded=headPos();
+  const minX=a.ox-halfW+HEAD_R+0.35, maxX=a.ox+halfW-HEAD_R-0.35;
+  const minZ=-halfD+HEAD_R+0.35, maxZ=halfD-HEAD_R-0.35;
+  if(bounded.x<minX){ rig.position.x+=minX-bounded.x; if(vel.x<0) vel.x=0; }
+  if(bounded.x>maxX){ rig.position.x-=bounded.x-maxX; if(vel.x>0) vel.x=0; }
+  if(bounded.z<minZ){ rig.position.z+=minZ-bounded.z; if(vel.z<0) vel.z=0; }
+  if(bounded.z>maxZ){ rig.position.z-=bounded.z-maxZ; if(vel.z>0) vel.z=0; }
+
   rig.updateMatrixWorld(true);
   const floor=floorUnder(headPos());
   if(rig.position.y<floor){
     rig.position.y=floor;
     if(vel.y<0){
       vel.y=0;
-      const friction=Math.max(0,1-6*dt);
+      const friction=Math.max(0,1-11*dt);
       vel.x*=friction; vel.z*=friction;
     }
   }
@@ -1064,7 +1078,7 @@ const loader=new THREE.Mesh(sphere,new THREE.MeshBasicMaterial({map:screenTex,tr
 loader.renderOrder=1000; loader.visible=false; scene.add(loader);
 const lines=[];
 function drawScreen(cursor){
-  const c=screen.getContext('2d'); const bg=c.createLinearGradient(0,0,2048,1024); bg.addColorStop(0,'#071b17'); bg.addColorStop(.55,'#0a241d'); bg.addColorStop(1,'#07111c'); c.fillStyle=bg; c.fillRect(0,0,2048,1024); c.strokeStyle='#4cbd82'; c.globalAlpha=.22; for(let y=0;y<1024;y+=36){c.beginPath();c.moveTo(0,y);c.lineTo(2048,y);c.stroke()} c.globalAlpha=1; c.fillStyle='#dffff0'; c.font='bold 54px Arial'; c.fillText('CANOPY APES',110,180); c.fillStyle='#80e9ad'; c.font='bold 22px Arial'; c.fillText('WORLD INITIALIZATION  /  V5.0',114,225); c.fillStyle='#153b2d'; c.fillRect(110,260,700,8); c.fillStyle='#8df0b5'; c.fillRect(110,260,Math.min(700,lines.length*48),8);
+  const c=screen.getContext('2d'); const bg=c.createLinearGradient(0,0,2048,1024); bg.addColorStop(0,'#071b17'); bg.addColorStop(.55,'#0a241d'); bg.addColorStop(1,'#07111c'); c.fillStyle=bg; c.fillRect(0,0,2048,1024); c.strokeStyle='#4cbd82'; c.globalAlpha=.22; for(let y=0;y<1024;y+=36){c.beginPath();c.moveTo(0,y);c.lineTo(2048,y);c.stroke()} c.globalAlpha=1; c.fillStyle='#dffff0'; c.font='bold 54px Arial'; c.fillText('CANOPY APES',110,180); c.fillStyle='#80e9ad'; c.font='bold 22px Arial'; c.fillText('WORLD INITIALIZATION  /  V5.1',114,225); c.fillStyle='#153b2d'; c.fillRect(110,260,700,8); c.fillStyle='#8df0b5'; c.fillRect(110,260,Math.min(700,lines.length*48),8);
   c.textAlign='left'; c.font='bold 13px "Courier New",monospace';
   for(let col=0;col<6;col++){
     const x=col*2048/6+6;
@@ -1079,7 +1093,7 @@ function drawScreen(cursor){
 let ready=false, booting=false, bootTime=0, next=0;
 function startBoot(){
   booting=true; bootTime=0; next=ready?STEPS.length:0;
-  lines.length=0; lines.push('CANOPY-DOS v5.0','C:\\APES> boot.exe','');
+  lines.length=0; lines.push('CANOPY-DOS v5.1','C:\\APES> boot.exe','');
   if(ready) lines.push('World already loaded .......... [ OK ]');
   loader.visible=true;
 }
@@ -1140,7 +1154,7 @@ renderer.setAnimationLoop(()=>{
   renderer.render(scene,camera);
 });
 const logEl=document.getElementById('log'), goBtn=document.getElementById('go');
-logEl.textContent='CANOPY-DOS v5.0\nC:\\APES> press ENTER VR to boot\n\nSYSTEM CHECK  ............... READY';
+logEl.textContent='CANOPY-DOS v5.1\nC:\\APES> press ENTER VR to boot\n\nSYSTEM CHECK  ............... READY';
 goBtn.style.display='inline-block';
 function say(t){ logEl.textContent+='\n'+t; }
 goBtn.onclick=async()=>{
