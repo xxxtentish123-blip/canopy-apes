@@ -19,6 +19,9 @@ C:\APES> boot.exe
 Downloading 3D engine...</pre><button id="go">[ ENTER VR ]</button></div>
 <script type="module">
 import * as THREE from 'three';
+// Locomotion adapted for this Three.js/WebXR project from the MIT-licensed
+// Gorilla Locomotion WebXR port (maxhax123) and inspired by Another-Axiom's
+// MIT-licensed GorillaLocomotion reference. This is not official Gorilla Tag code.
 
 const renderer = new THREE.WebGLRenderer({antialias:true});
 renderer.setSize(innerWidth, innerHeight);
@@ -381,8 +384,13 @@ function buzz(strength=0.6,ms=120,only){
 }
 const headPos=()=>camera.getWorldPosition(V());
 function handTarget(h){
+  // Gorilla-style reach limit: preserve the controller direction, but never
+  // let the virtual hand stretch farther than the player's arm length.
   const head=headPos();
-  return h.grip.getWorldPosition(V()).sub(head).multiplyScalar(ARM).add(head);
+  const target=h.grip.getWorldPosition(V());
+  const offset=target.sub(head);
+  if(offset.length()>ARM) offset.setLength(ARM);
+  return head.add(offset);
 }
 function poseBody(){
   const head=headPos(), f=camera.getWorldDirection(V()); f.y=0; f.normalize();
@@ -597,42 +605,87 @@ function floorUnder(head){
   return top;
 }
 function move(dt){
+  // Adapted Gorilla Tag / WebXR locomotion flow:
+  // hands stick to surfaces, hand travel pushes the rig in the opposite
+  // direction, and release velocity is carried into the next movement.
+  // Reference implementation: https://github.com/maxhax123/gorillalocomotionwebport
   rig.updateMatrixWorld(true);
-  const before=headPos(), shift=V(); let holding=0;
+  const before=headPos();
+  const shift=V();
+  let holding=0;
+
   for(const h of hands){
-    if(!h.grip.visible){ h.anchor=null; continue; }
+    if(!h.grip.visible){ h.anchor=null; h.last=null; continue; }
+
     h.cur.copy(handTarget(h));
-    if(h.anchor && (h.cur.clone().sub(h.anchor).dot(h.normal)>0.004 || h.cur.distanceTo(h.anchor)>1)) h.anchor=null;
+    if(!h.last) h.last=h.cur.clone();
+
+    // Release a planted hand only when it has clearly moved away from its
+    // contact point, matching Gorilla locomotion's un-stick behaviour.
+    if(h.anchor && (h.cur.distanceTo(h.anchor)>1.0 || h.cur.clone().sub(h.anchor).dot(h.normal)>0.01)){
+      h.anchor=null;
+    }
+
     if(!h.anchor){
       const hit=contact(before,h.cur);
       if(hit){
-        h.anchor=hit.point; h.normal.copy(hit.normal);
-        const hard=Math.min(1,0.25+vel.length()*0.15+(h.last?h.cur.distanceTo(h.last)/dt*0.35:0));
-        if(!h.quiet||time-h.quiet>0.14){ sfx.tap(hit.surface,hard); buzz(0.15+hard*0.3,30,h); h.quiet=time; }
+        h.anchor=hit.point.clone();
+        h.normal.copy(hit.normal);
+        const speed=h.cur.distanceTo(h.last)/Math.max(dt,0.001);
+        const strength=Math.min(1,0.2+vel.length()*0.12+speed*0.25);
+        if(!h.quiet || time-h.quiet>0.14){
+          sfx.tap(hit.surface,strength);
+          buzz(0.15+strength*0.3,30,h);
+          h.quiet=time;
+        }
       }
     }
-    (h.last||(h.last=V())).copy(h.cur);
-    if(h.anchor){ shift.add(h.anchor.clone().sub(h.cur)); holding++; }
+
+    if(h.anchor){
+      shift.add(h.anchor.clone().sub(h.cur));
+      holding++;
+    }
+    h.last.copy(h.cur);
   }
+
   if(holding){
-    shift.divideScalar(holding).clampLength(0,0.3);
+    // Average both hands when planted, so one hand cannot double the push.
+    shift.divideScalar(holding).clampLength(0,0.30);
     rig.position.add(shift);
-    pushVel.lerp(shift.clone().divideScalar(dt),0.5);
-    vel.set(0,0,0); wasHolding=true;
+    pushVel.lerp(shift.clone().divideScalar(Math.max(dt,0.001)),0.55);
+    vel.set(0,0,0);
+    wasHolding=true;
   } else {
-    if(wasHolding){ vel.copy(pushVel).multiplyScalar(1.3).clampLength(0,8.5); wasHolding=false; pushVel.set(0,0,0); if(vel.y>2.5) sfx.jump(); }
+    if(wasHolding){
+      vel.copy(pushVel).multiplyScalar(1.35).clampLength(0,8.5);
+      wasHolding=false;
+      pushVel.set(0,0,0);
+      if(vel.y>2.5) sfx.jump();
+    }
     vel.y-=9.8*dt;
     rig.position.addScaledVector(vel,dt);
+    // Light air drag keeps momentum readable without killing a push-off.
+    vel.x*=Math.exp(-0.12*dt);
+    vel.z*=Math.exp(-0.12*dt);
   }
+
+  // Head sphere collision prevents the headset/body from passing through
+  // walls and platforms. The existing world solids remain authoritative.
   rig.updateMatrixWorld(true);
-  const head=headPos(), p=head.clone();
-  if(collide(p,HEAD_R)) rig.position.add(p.sub(head));
+  const head=headPos(), corrected=head.clone();
+  if(collide(corrected,HEAD_R)) rig.position.add(corrected.sub(head));
+
   rig.updateMatrixWorld(true);
   const floor=floorUnder(headPos());
   if(rig.position.y<floor){
     rig.position.y=floor;
-    if(vel.y<0){ vel.y=0; const k=Math.max(0,1-6*dt); vel.x*=k; vel.z*=k; }
+    if(vel.y<0){
+      vel.y=0;
+      const friction=Math.max(0,1-6*dt);
+      vel.x*=friction; vel.z*=friction;
+    }
   }
+
   rig.updateMatrixWorld(true);
   for(const h of hands) h.cur.copy(handTarget(h));
 }
